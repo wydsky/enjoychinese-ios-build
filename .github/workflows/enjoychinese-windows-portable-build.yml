@@ -110,6 +110,30 @@ jobs:
           flutter-version: '3.44.2'
           channel: stable
 
+      - name: ☕ 固定 JDK 17（jni 插件在 Windows 上要链接 jvm.lib）
+        # Windows 构建会编译 path_provider_android → jni/jni_flutter 的 FFI 插件，
+        # 其 CMake 用 find_package(JNI) 链接 $JAVA_HOME\lib\jvm.lib。
+        # runner 预置的默认 JAVA_HOME 指向 Temurin 8 toolcache，该目录下取不到 jvm.lib，
+        # 报错为：LNK1181: cannot open input file '...\lib\jvm.lib'（与 Firebase 配置无关）。
+        # 显式固定到完整 JDK 17（lib\jvm.lib 存在）以消除该依赖。
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          architecture: x64
+
+      - name: 🔍 校验 JDK 的 jvm.lib（jni 插件链接依赖）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "JAVA_HOME=$env:JAVA_HOME"
+          & java -version
+          $jvmLib = Join-Path $env:JAVA_HOME 'lib\jvm.lib'
+          if (-not (Test-Path $jvmLib)) {
+            throw "未找到 $jvmLib —— jni 插件链接会失败"
+          }
+          Write-Host "✅ 已找到 $jvmLib"
+
       - name: 🛠️ 固定 CMake 3.31.6（规避 Firebase C++ SDK 的 cmake_minimum_required < 3.5）
         # windows-latest 预装的 CMake 已升到 4.x，4.0 起移除了对 cmake_minimum_required(VERSION < 3.5)
         # 的兼容；firebase_core 在 Windows 构建时下载的 firebase_cpp_sdk_windows 仍写着旧版本号，
@@ -140,9 +164,12 @@ jobs:
           # key 里带 vs2022：缓存目录含 CMakeCache.txt，里面写死了 VS 实例与 cl.exe 的
           # 绝对路径。之前失败的构建可能已把 VS 18 的路径写进缓存，必须换键让它重新生成，
           # 否则即使换了 runner，CMake 仍会去用旧的 14.51 编译器路径。
-          key: ${{ runner.os }}-enjoychinese-windows-portable-flutter-cmake331-vs2022-${{ hashFiles('source-code/enjoychinese_app/pubspec.lock') }}
+          # key 里带 jdk17：CMakeCache.txt 会把 find_package(JNI) 的结果（JAVA_JVM_LIBRARY）
+          # 缓存成绝对路径，且 find_library 命中缓存后不再复查文件是否存在。
+          # 之前构建在 Temurin 8 下写入过坏路径，必须换键让它重新探测，否则换 JDK 也不生效。
+          key: ${{ runner.os }}-enjoychinese-windows-portable-flutter-cmake331-vs2022-jdk17-${{ hashFiles('source-code/enjoychinese_app/pubspec.lock') }}
           restore-keys: |
-            ${{ runner.os }}-enjoychinese-windows-portable-flutter-cmake331-vs2022-
+            ${{ runner.os }}-enjoychinese-windows-portable-flutter-cmake331-vs2022-jdk17-
 
       - name: 📦 安装项目依赖
         working-directory: ./source-code/enjoychinese_app
@@ -169,16 +196,25 @@ jobs:
           sed -i "s/^version:.*/version: ${{ steps.ver.outputs.version_name }}+${{ steps.ver.outputs.build_number }}/" pubspec.yaml
           grep '^version:' pubspec.yaml
 
+          LOG_FILE=build-windows.log
           build() {
             flutter build windows \
               --release \
               --dart-define=ENV=prod \
-              --dart-define=PROD_API_HOST=${{ secrets.PROD_API_HOST }}
+              --dart-define=PROD_API_HOST=${{ secrets.PROD_API_HOST }} 2>&1 | tee "$LOG_FILE"
+            return "${PIPESTATUS[0]}"
           }
 
           if build; then
             echo "=== Windows 构建完成 ==="
             exit 0
+          fi
+
+          # 只有确实是 Firebase C++ SDK 的 CMake 最低版本问题才进兜底重编；
+          # 其他失败（例如 jni 插件链接 jvm.lib 报 LNK1181）直接失败，避免误导性重试。
+          if ! grep -qE 'Compatibility with CMake < 3\.5 has been removed' "$LOG_FILE"; then
+            echo "❌ 首次构建失败，日志中没有 CMake 兼容性报错，失败原因不是 Firebase C++ SDK"
+            exit 1
           fi
 
           # 兜底：Firebase C++ SDK 是在配置阶段下载到 build/windows/x64/extracted 的，
