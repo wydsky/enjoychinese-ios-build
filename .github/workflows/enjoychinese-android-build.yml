@@ -159,6 +159,34 @@ jobs:
           keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
           EOF
 
+      - name: 🔍 Validate RevenueCat API key
+        env:
+          RC_KEY: ${{ secrets.REVENUECAT_GOOGLE_API_KEY }}
+        run: |
+          # test_ 前缀的 Key 打进 release 包会被 RevenueCat SDK 判定为配置错误，
+          # 弹窗后主动 crash（SimulatedStoreErrorDialogActivity），因此构建前直接拦截
+          if [ -z "$RC_KEY" ]; then
+            echo "❌ 未配置 REVENUECAT_GOOGLE_API_KEY"
+            echo "   请在仓库 Settings → Secrets 中配置 RevenueCat 的 Google Play 公钥（goog_ 开头）"
+            exit 1
+          fi
+          # 只打印长度与哈希前缀用于核对，原始值会被 GitHub 自动打码
+          echo "key length: ${#RC_KEY}"
+          echo "key sha256(16): $(printf %s "$RC_KEY" | sha256sum | cut -c1-16)"
+          case "$RC_KEY" in
+            goog_*)
+              echo "✅ RevenueCat Key 前缀正确（goog_）"
+              ;;
+            test_*)
+              echo "❌ 当前为 RevenueCat 测试 Key，release 包会在启动后崩溃，已阻止构建"
+              exit 1
+              ;;
+            *)
+              echo "❌ REVENUECAT_GOOGLE_API_KEY 前缀异常，期望以 goog_ 开头"
+              exit 1
+              ;;
+          esac
+
       - name: 🔨 Build AAB (Release)
         working-directory: ./source-code/enjoychinese_app
         run: |

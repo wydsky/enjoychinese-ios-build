@@ -186,9 +186,10 @@ jobs:
           echo "=== 开始构建 EnjoyChinese Windows 桌面版 ==="
           # 说明 1：不注入 REVENUECAT_API_KEY —— RevenueCat 在 Windows 上未启用
           # （见 lib/services/revenuecat_service.dart：仅 iOS/MacOS/Android 初始化）。
-          # 说明 2：不注入 DIST_CHANNEL=direct —— 应用内升级服务（app_update_service）
-          # 以 packageInfo.packageName 查询版本，Windows 上该值为空，会把请求打到移动端
-          # 的包名上；桌面版统一走官网下载页更新。
+          # 说明 2：注入 DIST_CHANNEL=direct 打开应用内升级提示 —— 桌面版没有应用商店，
+          # 更新只能靠应用内提示跳官网下载新安装包。app_update_service 在 Windows 上
+          # 用固定标识 com.enjoychinese.app.windows 查询版本，与后端登记值一致，
+          # 不会再出现「拿空包名/移动端包名去查版本」的问题。
           #
           # 本平台构建号由独立计数器维护（见 Manage Windows Portable Build Version）。
           # 构建前把它写进 pubspec 的 `+N`，让 exe 内嵌版本与安装包版本、后端登记
@@ -201,6 +202,7 @@ jobs:
             flutter build windows \
               --release \
               --dart-define=ENV=prod \
+              --dart-define=DIST_CHANNEL=direct \
               --dart-define=PROD_API_HOST=${{ secrets.PROD_API_HOST }} 2>&1 | tee "$LOG_FILE"
             return "${PIPESTATUS[0]}"
           }
